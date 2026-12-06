@@ -1,0 +1,11 @@
+[Unit]
+Description=klippy-sniffy (HackRF waterfall, guided tour, AI guide)
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 %h/sdr-fun/klippy-sniffy/server.py --port 8080 --model qwen3.5:9b
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

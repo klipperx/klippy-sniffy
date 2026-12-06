@@ -1,0 +1,6 @@
+numpy>=1.24
+scipy>=1.10
+# System / optional bindings installed via apt on Ubuntu (see rx-only/setup-runner3.sh):
+# - python3-soapysdr (SoapySDR)
+# - gnuradio, gr-osmosdr (for dvbt_rx.py Freeview TV)
+# - hackrf, welle.io, readsb, rtl_433, redsea, ffmpeg, ollama

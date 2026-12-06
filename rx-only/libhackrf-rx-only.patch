@@ -1,0 +1,51 @@
+--- a/host/libhackrf/src/hackrf.c
++++ b/host/libhackrf/src/hackrf.c
+@@ -24,6 +24,7 @@
+ #include "hackrf.h"
+ 
+ #include <stdbool.h>
++#include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #ifndef _WIN32
+@@ -902,6 +903,15 @@
+ 	hackrf_transceiver_mode value)
+ {
+ 	int result;
++	/* klippy-sniffy RX-ONLY BUILD: allow receive modes only. Transmit (2),
++	 * signal source (3) and CPLD update (4) are refused before anything is
++	 * sent to the device. */
++	if (value != HACKRF_TRANSCEIVER_MODE_OFF &&
++	    value != HACKRF_TRANSCEIVER_MODE_RECEIVE &&
++	    value != TRANSCEIVER_MODE_RX_SWEEP) {
++		fprintf(stderr, "libhackrf: transmit is disabled in this RX-only build\n");
++		return HACKRF_ERROR_INVALID_PARAM;
++	}
+ 	result = libusb_control_transfer(
+ 		device->usb_device,
+ 		LIBUSB_ENDPOINT_OUT | LIBUSB_REQUEST_TYPE_VENDOR |
+@@ -2331,6 +2341,12 @@
+ {
+ 	int result;
+ 	const uint8_t endpoint_address = TX_ENDPOINT_ADDRESS;
++	/* klippy-sniffy RX-ONLY BUILD: never start transmitting. */
++	(void) endpoint_address;
++	(void) callback;
++	(void) tx_ctx;
++	fprintf(stderr, "libhackrf: transmit is disabled in this RX-only build\n");
++	return HACKRF_ERROR_INVALID_PARAM;
+ 	if (device->flush_transfer != NULL) {
+ 		device->flush = true;
+ 	}
+@@ -3027,6 +3043,11 @@
+ {
+ 	USB_API_REQUIRED(device, 0x0103)
+ 	int result;
++	/* klippy-sniffy RX-ONLY BUILD: the CLKOUT port is an RF output; keep it off. */
++	if (value != 0) {
++		fprintf(stderr, "libhackrf: CLKOUT is disabled in this RX-only build\n");
++		return HACKRF_ERROR_INVALID_PARAM;
++	}
+ 	result = libusb_control_transfer(
+ 		device->usb_device,
+ 		LIBUSB_ENDPOINT_OUT | LIBUSB_REQUEST_TYPE_VENDOR |
