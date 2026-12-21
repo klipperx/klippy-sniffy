@@ -1,0 +1,12 @@
+{
+  "host": "127.0.0.1",
+  "port": 8080,
+  "model": "qwen3.5:9b",
+  "fallback_model": "qwen3.5:4b",
+  "ollama_url": "http://127.0.0.1:11434",
+  "location": "London, England",
+  "regions": ["eu", "us"],
+  "ai_enabled": true,
+  "cache_ttl": 60,
+  "peak_history": 60
+}

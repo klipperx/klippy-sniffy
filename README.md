@@ -35,6 +35,20 @@ A receive-only software-defined radio (SDR) spectrum waterfall, guided radio tou
    python3 klippy-sniffy/server.py --port 8080 --model qwen3.5:9b
    ```
 
+## Quick start without Ollama
+
+The waterfall, tour and decoders do not need the AI guide:
+
+```sh
+python3 klippy-sniffy/server.py --no-ai
+```
+
+Configuration is a JSON file (`--config`, see `klippy-sniffy/config.example.json`), `KLIPPY_*`
+environment variables, or CLI flags — in that order of increasing priority. The server binds
+`127.0.0.1` by default and has no authentication; use `--bind` only on a trusted network. If the
+primary model fails before replying, the cheaper fallback model is tried automatically.
+Recent peak snapshots are available at `GET /api/peaks/history?limit=20`.
+
 ## Transmit lockout scope and limitations
 
 - **Library layer (`rx-only/libhackrf-rx-only.patch`)**: Refuses `hackrf_set_transceiver_mode` for non-RX modes, `hackrf_start_tx`, and `hackrf_set_clkout_enable`. `rx-only/install-libhackrf.sh` diverts the packaged `libhackrf.so.*` with `dpkg-divert` and holds `hackrf` packages.

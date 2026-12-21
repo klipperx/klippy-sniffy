@@ -6,7 +6,9 @@ right now and what the band table says they probably are. That keeps a small
 local model grounded instead of inventing things.
 """
 
+import hashlib
 import json
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -17,6 +19,7 @@ OLLAMA_URL = "http://127.0.0.1:11434"
 # qwen3.5:9b only half fits in the RTX 4050's 6 GB but streams ~14 tokens/s and
 # stays grounded far better than the 4B, which was 4x faster but made things up.
 MODEL = "qwen3.5:9b"
+FALLBACK_MODEL = "qwen3.5:4b"  # faster, less reliable: only if the primary fails before replying
 
 # (low MHz, high MHz, short label, explanation).
 # UK band plan (Ofcom, ITU Region 1): the exhibit is in London.
@@ -328,6 +331,18 @@ def status(model=MODEL, url=OLLAMA_URL):
     return {"ok": True, "model": model}
 
 
+def effective_status(model=MODEL, fallback_model=FALLBACK_MODEL, url=OLLAMA_URL):
+    """Primary model status, falling back to the cheaper model if it is unusable."""
+    primary = status(model, url)
+    if primary["ok"] or not fallback_model or fallback_model == model:
+        return primary
+    fallback = status(fallback_model, url)
+    if fallback["ok"]:
+        return {"ok": True, "model": fallback_model, "fallback": True,
+                "primary_reason": primary.get("reason", "")}
+    return primary
+
+
 def warm_up(model=MODEL, url=OLLAMA_URL, tries=60):
     """Load the model into memory at startup so the first visitor doesn't wait."""
     body = json.dumps({"model": model, "keep_alive": -1}).encode()
@@ -363,3 +378,68 @@ def chat_stream(messages, model=MODEL, url=OLLAMA_URL):
                 yield piece
             if msg.get("done"):
                 break
+
+
+def chat_stream_with_fallback(messages, model=MODEL, fallback_model=FALLBACK_MODEL,
+                              url=OLLAMA_URL, _stream=None):
+    """Stream from the primary model; retry the fallback only before any piece is sent.
+
+    Once text has reached the visitor a partial answer cannot be replaced, so
+    errors after the first piece propagate instead of starting over.
+    """
+    stream = _stream or chat_stream
+    yielded = False
+    try:
+        for piece in stream(messages, model=model, url=url):
+            yielded = True
+            yield piece
+    except (urllib.error.URLError, OSError, RuntimeError):
+        if yielded or not fallback_model or fallback_model == model:
+            raise
+        yield from stream(messages, model=fallback_model, url=url)
+
+
+class ReplyCache:
+    """TTL cache for completed chat replies, keyed by model + exact messages."""
+
+    def __init__(self, ttl=60):
+        self.ttl = ttl
+        self._entries = {}
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def _key(model, messages):
+        digest = hashlib.sha256(json.dumps(messages, sort_keys=True).encode()).hexdigest()
+        return model, digest
+
+    def get(self, model, messages):
+        with self._lock:
+            entry = self._entries.get(self._key(model, messages))
+            if entry and time.monotonic() - entry[0] < self.ttl:
+                return entry[1]
+            if entry:
+                self._entries.pop(self._key(model, messages), None)
+            return None
+
+    def put(self, model, messages, text):
+        with self._lock:
+            self._entries[self._key(model, messages)] = (time.monotonic(), text)
+
+
+def chat_stream_cached(messages, model=MODEL, fallback_model=FALLBACK_MODEL,
+                       url=OLLAMA_URL, cache=None, ttl=60, _stream=None):
+    """Cached wrapper: replay instant on a hit, stream (and then store) on a miss."""
+    if cache is None:
+        cache = ReplyCache(ttl)
+    hit = cache.get(model, messages)
+    if hit is not None:
+        yield hit
+        return
+    parts = []
+    for piece in chat_stream_with_fallback(messages, model=model,
+                                           fallback_model=fallback_model, url=url,
+                                           _stream=_stream):
+        parts.append(piece)
+        yield piece
+    if parts:  # never cache an empty reply
+        cache.put(model, messages, "".join(parts))

@@ -24,6 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import numpy as np
 
 import ai
+import config as app_config
 import decoders
 import devices
 import radio
@@ -31,23 +32,7 @@ from tour import Tour
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MAX_BINS = 4096  # columns sent to the browser; finer sweeps are max-pooled down
-
-# name: (start MHz, stop MHz, bin width Hz, button label)
-PRESETS = {
-    "full": (1, 6000, 1_000_000, "All 1–6000 MHz"),
-    "fm": (87, 108, 20_000, "FM radio"),
-    "airband": (118, 137, 12_500, "Airband"),
-    "ham2m": (144, 146, 5_000, "2 m ham"),
-    "dab": (174, 240, 25_000, "DAB radio"),
-    "ism433": (430, 440, 10_000, "433 MHz gadgets"),
-    "tv": (470, 694, 100_000, "Freeview TV"),
-    "ism868": (863, 870, 10_000, "868 MHz gadgets"),
-    "adsb": (1080, 1100, 50_000, "ADS-B planes"),
-    "cell": (690, 2700, 1_000_000, "Mobile phones"),
-    "fiveg": (3400, 3800, 1_000_000, "5G"),
-    "wifi24": (2400, 2500, 100_000, "2.4 GHz"),
-    "wifi5": (5150, 5900, 1_000_000, "5 GHz Wi-Fi"),
-}
+PRESETS = app_config.PRESETS
 
 
 def sse(event, data):
@@ -61,8 +46,10 @@ def clamp(v, lo, hi):
 class Sweeper:
     """Owns the sweep process (hackrf_sweep or soapy_sweep.py) and fans its sweeps out to subscribers."""
 
-    def __init__(self, max_rows=15):
+    def __init__(self, max_rows=15, regions=None, peak_history=60):
         self.max_rows = max_rows
+        self.peak_history_size = peak_history
+        self.peak_history = deque(maxlen=peak_history)
         self._clients = set()
         self._clients_lock = threading.Lock()
         self._cfg_lock = threading.Lock()
@@ -78,7 +65,7 @@ class Sweeper:
         self._recent_gen = None
         self._recent_t = 0.0
         self.peaks = {"g": 0, "floor": None, "peaks": []}
-        self.regions = list(ai.DEFAULT_REGIONS)  # which band plans label the signals
+        self.regions = list(regions or ai.DEFAULT_REGIONS)  # which band plans label the signals
         self.paused = False  # True while a decoder owns the radio
         self.knowledge = None
         self.device = None   # the radio to sweep with (devices.scan_usb entry)
@@ -108,7 +95,16 @@ class Sweeper:
             for p in peaks:
                 p["decoded"] = self.knowledge.annotate(p["mhz"], p["width_khz"])
         self.peaks = {"g": cfg["gen"], "floor": floor, "peaks": peaks}
+        self.peak_history.append({"t": time.time(), **self.peaks})
         self.broadcast("peaks", self.peaks)
+
+    def peak_history_snapshot(self, limit=20):
+        """Most recent peak snapshots, newest first (for /api/peaks/history)."""
+        try:
+            limit = max(1, min(int(limit), self.peak_history_size or 1))
+        except (TypeError, ValueError):
+            limit = 20
+        return list(reversed(self.peak_history))[:limit]
 
     # ---- subscribers -------------------------------------------------------
     def subscribe(self):
@@ -311,6 +307,11 @@ class Handler(BaseHTTPRequestHandler):
     tour = None
     decoders = None
     model = ai.MODEL
+    fallback_model = ai.FALLBACK_MODEL
+    ollama_url = ai.OLLAMA_URL
+    location = ai.LOCATION
+    ai_enabled = True
+    reply_cache = ai.ReplyCache()
     ai_lock = threading.Lock()  # one answer at a time: the GPU is shared
 
     def log_message(self, *args):
@@ -355,11 +356,21 @@ class Handler(BaseHTTPRequestHandler):
                 "region_names": {k: v[0] for k, v in ai.REGIONS.items()},
                 "presets": {k: {"start": s, "stop": e, "bin": b, "label": l}
                             for k, (s, e, b, l) in PRESETS.items()},
+                "ai": {"enabled": self.ai_enabled, "model": self.model,
+                       "fallback_model": self.fallback_model, "location": self.location},
             })
         elif path == "/api/devices":
             self._json(200, self.devices.state())
+        elif path == "/api/peaks/history":
+            from urllib.parse import parse_qs
+            limit = parse_qs(self.path.split("?", 1)[1] if "?" in self.path else {}).get("limit", ["20"])[0]
+            self._json(200, {"history": sw.peak_history_snapshot(limit)})
         elif path == "/api/ai/status":
-            self._json(200, ai.status(self.model))
+            if not self.ai_enabled:
+                self._json(200, {"ok": False, "model": self.model,
+                                 "reason": "AI guide disabled (--no-ai)"})
+            else:
+                self._json(200, ai.effective_status(self.model, self.fallback_model, self.ollama_url))
         elif path == "/api/context":  # what the AI guide is told; handy for debugging
             self._json(200, {"context": self._context()})
         elif path == "/events":
@@ -592,15 +603,20 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(text.encode())
             self.wfile.flush()
 
+        if not self.ai_enabled:
+            return say("The AI guide is disabled on this server (--no-ai). "
+                       "The waterfall, tour and decoders still work.")
         try:
             if not self.ai_lock.acquire(timeout=90):
                 return say("The guide is busy answering someone else. Try again in a moment.")
             try:
                 dev = self.devices.current()
                 messages = [{"role": "system", "content": ai.system_prompt(
-                    ai.LOCATION, self.sweeper.regions, self._context(), radio=dev["model"] if dev else "software-defined")}]
+                    self.location, self.sweeper.regions, self._context(), radio=dev["model"] if dev else "software-defined")}]
                 messages += history + [{"role": "user", "content": question}]
-                for piece in ai.chat_stream(messages, model=self.model):
+                for piece in ai.chat_stream_cached(messages, model=self.model,
+                                                  fallback_model=self.fallback_model,
+                                                  url=self.ollama_url, cache=self.reply_cache):
                     say(piece)
             finally:
                 self.ai_lock.release()
@@ -609,20 +625,28 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             print("ai error:", e, flush=True)
             try:
-                say("\n(The AI guide isn't available right now: %s)" % ai.status(self.model).get("reason", e))
+                reason = ai.effective_status(self.model, self.fallback_model, self.ollama_url).get("reason", e)
+                say("\n(The AI guide isn't available right now: %s)" % reason)
             except OSError:
                 pass
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--port", type=int, default=8080)
-    ap.add_argument("--bind", default="0.0.0.0")
+    ap.add_argument("--config", help="JSON config file (see config.example.json); CLI flags win")
+    ap.add_argument("--port", type=int, help="port (default 8080)")
+    ap.add_argument("--bind", help="bind address (default 127.0.0.1; no authentication)")
     ap.add_argument("--lna", type=int, default=16, help="LNA (IF) gain 0–40 dB, steps of 8")
     ap.add_argument("--vga", type=int, default=20, help="VGA (baseband) gain 0–62 dB, steps of 2")
     ap.add_argument("--rows-per-sec", type=float, default=15,
                     help="max waterfall rows sent per second (sweeps in between are averaged)")
-    ap.add_argument("--model", default=ai.MODEL, help="Ollama model for the AI guide")
+    ap.add_argument("--model", help="Ollama model for the AI guide (default qwen3.5:9b)")
+    ap.add_argument("--fallback-model", help="cheaper model used if the primary fails before replying")
+    ap.add_argument("--ollama-url", help="Ollama base URL (default http://127.0.0.1:11434)")
+    ap.add_argument("--location", help="location named in the AI guide's briefing")
+    ap.add_argument("--no-ai", action="store_true",
+                    help="run without Ollama: waterfall, tour and decoders only")
+    ap.add_argument("--cache-ttl", type=int, help="seconds to cache identical AI replies")
     ap.add_argument("--no-auto-decode", action="store_true",
                     help="don't decode automatically at tour stops")
     ap.add_argument("--decode-idle", type=int, default=300,
@@ -633,7 +657,17 @@ def main():
                     help="directory for klippy-settings.json and klippy-knowledge.json")
     args = ap.parse_args()
 
-    sw = Sweeper(max_rows=args.rows_per_sec)
+    cfg = app_config.load_config(args.config)
+    cfg = app_config.apply_cli(cfg, host=args.bind, port=args.port, model=args.model,
+                               fallback_model=args.fallback_model, ollama_url=args.ollama_url,
+                               location=args.location, cache_ttl=args.cache_ttl)
+    if args.no_ai:
+        cfg["ai_enabled"] = False
+    if not app_config.is_loopback(cfg["host"]):
+        print("WARNING: binding %s with no authentication; anyone who can reach it can "
+              "control the radio." % cfg["host"], flush=True)
+    sw = Sweeper(max_rows=args.rows_per_sec, regions=ai.clean_regions(cfg["regions"]),
+                 peak_history=cfg["peak_history"])
     tour = Tour(sw, gains={"lna": args.lna, "vga": args.vga, "amp": False}, idle_resume=args.idle_resume)
     know = decoders.Knowledge(os.path.join(args.state_dir, "klippy-knowledge.json"))
     sw.knowledge = know
@@ -650,12 +684,18 @@ def main():
     dec.devices = devs
     devs.refresh()  # pick a radio before the tour starts
     threading.Thread(target=devs.run, daemon=True).start()
-    Handler.sweeper, Handler.tour, Handler.decoders, Handler.model = sw, tour, dec, args.model
+    Handler.sweeper, Handler.tour, Handler.decoders, Handler.model = sw, tour, dec, cfg["model"]
+    Handler.fallback_model, Handler.ollama_url = cfg["fallback_model"], cfg["ollama_url"]
+    Handler.location, Handler.ai_enabled = cfg["location"], cfg["ai_enabled"]
+    Handler.reply_cache = ai.ReplyCache(cfg["cache_ttl"])
     Handler.devices = devs
     ok, msg = radio.check_rx_only_lib()
     print(("transmit lockout OK: " if ok else "TRANSMIT LOCKOUT MISSING, radio disabled: ") + msg, flush=True)
     threading.Thread(target=tour.run, daemon=True).start()
-    threading.Thread(target=ai.warm_up, args=(args.model,), daemon=True).start()
+    if cfg["ai_enabled"]:
+        threading.Thread(target=ai.warm_up, args=(cfg["model"], cfg["ollama_url"]), daemon=True).start()
+    else:
+        print("AI guide disabled (--no-ai); waterfall, tour and decoders only", flush=True)
 
     def peaks_loop():
         while True:
@@ -666,10 +706,11 @@ def main():
                 print("peaks:", e, flush=True)
     threading.Thread(target=peaks_loop, daemon=True).start()
 
-    srv = ThreadingHTTPServer((args.bind, args.port), Handler)
+    srv = ThreadingHTTPServer((cfg["host"], cfg["port"]), Handler)
     srv.daemon_threads = True
     signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=srv.shutdown).start())
-    print("klippy-sniffy at http://%s:%d/ (AI model %s)" % (args.bind, args.port, args.model), flush=True)
+    print("klippy-sniffy at http://%s:%d/ (AI model %s%s)" %
+          (cfg["host"], cfg["port"], cfg["model"], "" if cfg["ai_enabled"] else " disabled"), flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
