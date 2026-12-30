@@ -1,4 +1,6 @@
+import contextlib
 import http.client
+import io
 import json
 import os
 import sys
@@ -77,6 +79,15 @@ class ServerHttpTests(unittest.TestCase):
         conn.close()
         return r, body
 
+    def post(self, path, obj):
+        data = json.dumps(obj).encode()
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.request("POST", path, body=data, headers={"Content-Length": str(len(data))})
+        r = conn.getresponse()
+        body = r.read()
+        conn.close()
+        return r, body
+
     def test_etag_and_304(self):
         r, body = self.get("/")
         self.assertEqual(r.status, 200)
@@ -138,6 +149,35 @@ class ServerHttpTests(unittest.TestCase):
             self.assertEqual(json.loads(body)["device_model"], "HackRF One")
         finally:
             self.server.Handler.devices.active = None
+
+    def test_post_errors_are_json(self):
+        with contextlib.redirect_stderr(io.StringIO()):  # the traceback still gets printed
+            # an unexpected failure becomes a JSON 500 carrying the error
+            r, body = self.post("/api/config", {"preset": "boom"})
+            self.assertEqual(r.status, 500)
+            self.assertEqual(r.getheader("Content-Type"), "application/json")
+            self.assertEqual(json.loads(body)["error"], "sweep exploded")
+
+            # user errors stay 400s, as before
+            r, body = self.post("/api/config", {"preset": "nope"})
+            self.assertEqual(r.status, 400)
+            self.assertIn("unknown preset", json.loads(body)["error"])
+
+    def test_get_error_is_json_500(self):
+        class Broken:
+            def state(self):
+                raise KeyError("no state for you")
+
+        saved = self.server.Handler.decoders
+        self.server.Handler.decoders = Broken()
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                r, body = self.get("/api/health")
+            self.assertEqual(r.status, 500)
+            self.assertEqual(r.getheader("Content-Type"), "application/json")
+            self.assertIn("no state for you", json.loads(body)["error"])
+        finally:
+            self.server.Handler.decoders = saved
 
 
 if __name__ == "__main__":

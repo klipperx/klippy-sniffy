@@ -18,6 +18,7 @@ import signal
 import subprocess
 import threading
 import time
+import traceback
 import urllib.request
 import zlib
 from collections import deque
@@ -323,6 +324,10 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def send_response(self, code, *args, **kw):
+        self._response_started = True  # once headers are out we can only log, not answer with JSON
+        super().send_response(code, *args, **kw)
+
     def _json(self, code, obj):
         body = json.dumps(obj).encode()
         self.send_response(code)
@@ -342,6 +347,21 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---- GET ------------------------------------------------------------------
     def do_GET(self):
+        """Route the request; anything unexpected becomes a JSON 500, not an HTML error page."""
+        self._response_started = False
+        try:
+            self._route()
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # the browser hung up mid-response
+        except Exception as e:
+            traceback.print_exc()
+            if not self._response_started:
+                try:
+                    self._json(500, {"error": str(e)})
+                except OSError:
+                    pass
+
+    def _route(self):
         path = self.path.split("?", 1)[0]
         sw = self.sweeper
         if path in ("/", "/index.html"):
@@ -534,6 +554,7 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---- POST -----------------------------------------------------------------
     def do_POST(self):
+        self._response_started = False
         path = self.path.split("?", 1)[0]
         try:
             req = self._body()
@@ -564,6 +585,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(404, {"error": "not found"})
         except (ValueError, TypeError, radio.TransmitRefused) as e:
             self._json(400, {"error": str(e)})
+        except Exception as e:  # anything else: a JSON 500, not an HTML error page
+            traceback.print_exc()
+            if not self._response_started:
+                try:
+                    self._json(500, {"error": str(e)})
+                except OSError:
+                    pass
 
     def _decode(self, req):
         action = req.get("action")
