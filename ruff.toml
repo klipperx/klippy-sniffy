@@ -1,0 +1,5 @@
+# Lint for real errors only: syntax errors (E9) and pyflakes (F: undefined
+# names, unused imports/variables, ...). Style rules are deliberately off;
+# the codebase keeps its own hand formatting and is not ruff-format clean.
+[lint]
+select = ["E9", "F"]

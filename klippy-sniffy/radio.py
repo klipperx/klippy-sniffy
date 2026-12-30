@@ -81,15 +81,12 @@ def _iter_opt_vals(args, opts):
             yield a, args[i + 1]
             i += 2
             continue
-        matched = False
         for opt in opts:
             if opt.startswith("--") and a.startswith(opt + "="):
                 yield opt, a.split("=", 1)[1]
-                matched = True
                 break
             if not opt.startswith("--") and len(opt) == 2 and a.startswith(opt) and len(a) > 2:
                 yield opt, a[2:]
-                matched = True
                 break
         i += 1
 

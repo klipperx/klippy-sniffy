@@ -250,7 +250,6 @@ class Tour:
 
     def control(self, action):
         with self.cond:
-            n = len(STOPS)
             if action in ("next", "prev"):
                 self._step(1 if action == "next" else -1)
                 self.hold_until = None

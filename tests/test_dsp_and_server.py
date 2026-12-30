@@ -2,7 +2,6 @@ import io
 import os
 import struct
 import sys
-import tempfile
 import unittest
 
 SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "klippy-sniffy")
