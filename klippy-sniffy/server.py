@@ -9,6 +9,7 @@ that opens the page (Server-Sent Events).
 """
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -18,6 +19,7 @@ import subprocess
 import threading
 import time
 import urllib.request
+import zlib
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -340,9 +342,27 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/", "/index.html"):
             with open(os.path.join(HERE, "index.html"), "rb") as f:
                 body = f.read()
+            # The page changes when the exhibit is redeployed, so browsers must
+            # revalidate; the ETag turns that into a cheap 304 when unchanged.
+            etag = '"%s"' % hashlib.sha1(body).hexdigest()[:20]
+            inm = self.headers.get("If-None-Match") or ""
+            if inm.strip() == "*" or any(t.strip().removeprefix("W/") == etag for t in inm.split(",")):
+                self.send_response(304)
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", "no-cache")
+                self.end_headers()
+                return
+            gzipped = "gzip" in (self.headers.get("Accept-Encoding") or "") and len(body) > 512
+            if gzipped:
+                co = zlib.compressobj(6, zlib.DEFLATED, zlib.MAX_WBITS | 16)  # gzip wrapper
+                body = co.compress(body) + co.flush()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("ETag", etag)
+            if gzipped:
+                self.send_header("Content-Encoding", "gzip")
             self.end_headers()
             self.wfile.write(body)
         elif path.startswith("/static/"):
