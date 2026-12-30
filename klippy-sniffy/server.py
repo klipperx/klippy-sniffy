@@ -33,6 +33,7 @@ from tour import Tour
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MAX_BINS = 4096  # columns sent to the browser; finer sweeps are max-pooled down
+STARTED = time.monotonic()  # server start; /api/health reports uptime from here
 
 # name: (start MHz, stop MHz, bin width Hz, button label)
 PRESETS = {
@@ -72,6 +73,7 @@ class Sweeper:
         self.config = None
         self.gen = 0
         self.error = None
+        self.rate = 0.0  # completed sweeps per second over the last second (/api/health)
         # Recent spectrum for the AI guide: a max-hold that fades by DECAY dB/s,
         # so bursts (key fobs, planes) stay visible for a while.
         self._data_lock = threading.Lock()
@@ -235,6 +237,7 @@ class Sweeper:
             self._stop_proc()
 
     def _stop_proc(self):
+        self.rate = 0.0
         p, self.proc = self.proc, None
         if p and p.poll() is None:
             p.terminate()
@@ -285,6 +288,7 @@ class Sweeper:
                 now = time.monotonic()
                 if now - t_rate >= 1.0:
                     rate, sweeps, t_rate = sweeps / (now - t_rate), 0, now
+                    self.rate = rate
                 if now - t_emit >= 1.0 / self.max_rows:
                     t_emit = now
                     with np.errstate(divide="ignore", invalid="ignore"):
@@ -304,6 +308,7 @@ class Sweeper:
             err_t.join(timeout=1)
             msg = "; ".join(errtail) or "the radio's sweep stopped (code %s)" % proc.poll()
             self.error = msg
+            self.rate = 0.0
             print("sweep stopped:", msg, flush=True)
             self.broadcast("status", {"error": msg})
 
@@ -375,6 +380,17 @@ class Handler(BaseHTTPRequestHandler):
                 "region_names": {k: v[0] for k, v in ai.REGIONS.items()},
                 "presets": {k: {"start": s, "stop": e, "bin": b, "label": l}
                             for k, (s, e, b, l) in PRESETS.items()},
+            })
+        elif path == "/api/health":  # one-shot snapshot for monitoring; no auth, like the rest
+            dev = self.devices.current()
+            self._json(200, {
+                "uptime_s": round(time.monotonic() - STARTED, 1),
+                "sweep_rate": sw.rate,
+                "config": sw.config,
+                "error": sw.error,
+                "device_model": dev["model"] if dev else None,
+                "decoder": self.decoders.state(),
+                "ollama": ai.status(self.model),
             })
         elif path == "/api/devices":
             self._json(200, self.devices.state())

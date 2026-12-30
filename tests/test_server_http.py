@@ -46,11 +46,15 @@ class StubDevices:
 
 
 @unittest.skipUnless(HAS_NUMPY, "numpy not installed")
-class IndexCacheTests(unittest.TestCase):
+class ServerHttpTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        import ai
         import server
         cls.server = server
+        cls._ai = ai
+        cls._orig_ai_status = ai.status
+        ai.status = lambda model: {"ok": True, "model": model}  # no Ollama in tests
         server.Handler.sweeper = StubSweeper()
         server.Handler.decoders = StubDecoders()
         server.Handler.devices = StubDevices()
@@ -61,6 +65,7 @@ class IndexCacheTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
+        cls._ai.status = cls._orig_ai_status
         cls.httpd.shutdown()
         cls.httpd.server_close()
 
@@ -109,6 +114,30 @@ class IndexCacheTests(unittest.TestCase):
         self.assertIsNone(r.getheader("Content-Encoding"))
         with open(os.path.join(SRC, "index.html"), "rb") as f:
             self.assertEqual(body, f.read())
+
+    def test_health_endpoint_shape(self):
+        r, body = self.get("/api/health")
+        self.assertEqual(r.status, 200)
+        self.assertEqual(r.getheader("Content-Type"), "application/json")
+        h = json.loads(body)
+        self.assertEqual(set(h), {"uptime_s", "sweep_rate", "config", "error",
+                                  "device_model", "decoder", "ollama"})
+        self.assertGreaterEqual(h["uptime_s"], 0)
+        self.assertEqual(h["sweep_rate"], 12.5)
+        self.assertEqual(h["config"], StubSweeper.config)
+        self.assertIsNone(h["error"])
+        self.assertIsNone(h["device_model"])
+        self.assertEqual(h["decoder"], {"kind": None})
+        self.assertEqual(h["ollama"], {"ok": True, "model": "test-model"})
+
+        # with a radio plugged in, its model shows up
+        dev = {"id": "hackrf-1", "model": "HackRF One", "min_mhz": 1, "max_mhz": 6000}
+        self.server.Handler.devices.active = dev
+        try:
+            r, body = self.get("/api/health")
+            self.assertEqual(json.loads(body)["device_model"], "HackRF One")
+        finally:
+            self.server.Handler.devices.active = None
 
 
 if __name__ == "__main__":
