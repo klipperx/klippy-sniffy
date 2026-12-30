@@ -62,6 +62,25 @@ def clamp(v, lo, hi):
     return max(lo, min(hi, v))
 
 
+def max_hold(row, idx, vals):
+    """Fold vals into row, keeping the strongest reading per column (max-hold).
+
+    Out-of-range indices are ignored; a NaN never overwrites a reading
+    (fmax semantics). Returns True if anything was folded in.
+
+    np.fmax.at looks like the slow option but isn't for this workload: the
+    bin centres of a sweep line rise with frequency, so idx arrives sorted
+    and near-contiguous, and .at beats the sort/reduceat alternatives 2-6x
+    on numpy 1.26/2.2/2.6 (bench: tests/bench_sweep_fold.py). np.maximum.at
+    is a touch faster but would poison a column on a stray NaN.
+    """
+    ok = (idx >= 0) & (idx < len(row))
+    if ok.any():
+        np.fmax.at(row, idx[ok], vals[ok])
+        return True
+    return False
+
+
 class Sweeper:
     """Owns the sweep process (hackrf_sweep or soapy_sweep.py) and fans its sweeps out to subscribers."""
 
@@ -301,9 +320,7 @@ class Sweeper:
                     cnt[:] = 0
             centers = hz_low + (np.arange(len(vals)) + 0.5) * bw
             idx = ((centers - start_hz) // grid).astype(np.int64)
-            ok = (idx >= 0) & (idx < n)
-            if ok.any():
-                np.fmax.at(row, idx[ok], vals[ok])  # keep the strongest reading per column
+            if max_hold(row, idx, vals):
                 have = True
         if gen == self.gen:  # died on its own, not because we restarted it
             err_t.join(timeout=1)
