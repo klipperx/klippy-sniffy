@@ -29,10 +29,13 @@ A receive-only software-defined radio (SDR) spectrum waterfall, guided radio tou
    ollama pull qwen3.5:9b
    ```
 
-3. Or run the server directly:
+3. Or run the server directly, either with the system Python (after
+   `pip install -r requirements.txt`) or in the pinned venv that `setup.sh`
+   creates:
 
    ```sh
-   python3 klippy-sniffy/server.py --port 8080 --model qwen3.5:9b
+   sh setup.sh
+   .venv/bin/python klippy-sniffy/server.py --port 8080 --model qwen3.5:9b
    ```
 
 ## Transmit lockout scope and limitations

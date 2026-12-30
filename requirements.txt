@@ -1,5 +1,14 @@
-numpy>=1.24
-scipy>=1.10
+# Python dependencies for klippy-sniffy, pinned to the versions it is tested
+# with (CI runs Python 3.10 and 3.12; the dev machine runs 3.14).
+#
+# numpy is required (server.py, ai.py, decoders.py). scipy is only needed by
+# the FM/RDS decoder; decoders.py falls back without it. numpy and scipy
+# changed their minimum Python support inside the range this repo targets,
+# so the pins are split by version marker.
+numpy==2.2.6; python_version < "3.12"
+numpy==2.6.0; python_version >= "3.12"
+scipy==1.15.3; python_version < "3.12"
+scipy==1.18.1; python_version >= "3.12"
 # System / optional bindings installed via apt on Ubuntu (see rx-only/setup-runner3.sh):
 # - python3-soapysdr (SoapySDR)
 # - gnuradio, gr-osmosdr (for dvbt_rx.py Freeview TV)
